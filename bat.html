@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Brawl: Pro Balance</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Arial Black', sans-serif; user-select: none; }
+        #lobby-ui { 
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%; 
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            background: radial-gradient(circle, #1a1a2e, #020205); z-index: 10; 
+        }
+        #title { color: #fff; font-size: 85px; text-shadow: 0 0 30px #00e5ff; margin: 0; }
+        .btn-container { display: flex; gap: 30px; margin-top: 350px; }
+        button {
+            padding: 20px 70px; font-size: 26px; border-radius: 20px; cursor: pointer;
+            border: 4px solid #fff; transition: 0.2s; font-family: inherit; font-weight: bold;
+            box-shadow: 0 10px 0 #111; text-transform: uppercase;
+        }
+        button:active { transform: translateY(6px); box-shadow: 0 4px 0 #111; }
+        #play-btn { background: linear-gradient(#f1c40f, #e67e22); color: #000; }
+        #brawler-btn { background: linear-gradient(#3498db, #2980b9); color: #fff; }
+
+        #hud { position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%); display: none; z-index: 5; width: 400px; }
+        .bar-container { height: 20px; background: rgba(0,0,0,0.5); border: 3px solid #fff; border-radius: 10px; overflow: hidden; margin-bottom: 8px; }
+        #hp-fill { width: 100%; height: 100%; background: #2ecc71; box-shadow: 0 0 15px #2ecc71; transition: 0.2s; }
+        #super-fill { width: 0%; height: 100%; background: #f1c40f; transition: 0.4s; }
+        #stats { color: white; font-size: 20px; display: flex; justify-content: space-between; text-shadow: 2px 2px #000; }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <div id="lobby-ui">
+        <h1 id="title">NEON BRAWL</h1>
+        <div class="btn-container">
+            <button id="brawler-btn" onclick="toggleSelect(true)">Heroes</button>
+            <button id="play-btn" onclick="startGame()">Battle</button>
+        </div>
+        <div id="select-menu" class="hidden" style="position:absolute; width:100%; height:100%; background:rgba(0,0,0,0.9); display:flex; flex-direction:column; align-items:center; justify-content:center; z-index:20;">
+            <h1 style="color:white; margin-bottom:40px;">SELECT BRAWLER</h1>
+            <div style="display:flex; gap:20px;">
+                <div style="width:180px; padding:30px; background:#222; border:4px solid #444; color:white; border-radius:30px; cursor:pointer; text-align:center;" onclick="pick('SHARPY')"><h2>SHARPY</h2></div>
+                <div style="width:180px; padding:30px; background:#222; border:4px solid #444; color:white; border-radius:30px; cursor:pointer; text-align:center;" onclick="pick('BLAZE')"><h2>BLAZE</h2></div>
+                <div style="width:180px; padding:30px; background:#222; border:4px solid #444; color:white; border-radius:30px; cursor:pointer; text-align:center;" onclick="pick('TANKER')"><h2>TANKER</h2></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="hud">
+        <div class="bar-container"><div id="hp-fill"></div></div>
+        <div class="bar-container"><div id="super-fill"></div></div>
+        <div id="stats"><span>CUBES: <b id="cube-count">0</b></span><span>ALIVE: <b id="alive-count">0</b></span></div>
+    </div>
+
+    <script type="importmap"> { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } } </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        const CONFIG = {
+            'SHARPY': { color: 0x00e5ff, hp: 3000, maxHp: 3000, speed: 0.45, dmg: 900, range: 75 },
+            'BLAZE': { color: 0xff4757, hp: 4500, maxHp: 4500, speed: 0.38, dmg: 650, range: 48 },
+            'TANKER': { color: 0x2ed573, hp: 9000, maxHp: 9000, speed: 0.28, dmg: 1400, range: 25 }
+        };
+
+        let currentKey = 'SHARPY', gameActive = false, entities = [], bullets = [], cubes = [], boxes = [], bushes = [], keys = {};
+        const MAP_SIZE = 110;
+
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 1.2));
+        const sun = new THREE.DirectionalLight(0xffffff, 1.8);
+        sun.position.set(50, 100, 50);
+        scene.add(sun);
+
+        const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+
+        function createBrawler(key, isLobby = false) {
+            const group = new THREE.Group();
+            const config = CONFIG[key];
+            const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.7, 1.3, 8, 20), new THREE.MeshStandardMaterial({ color: config.color }));
+            body.position.y = 1.3;
+            const visor = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.3, 0.4), new THREE.MeshStandardMaterial({ color: 0x000000 }));
+            visor.position.set(0, 2.0, 0.5);
+            group.add(body, visor);
+            if(!isLobby) {
+                const hpBar = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.3), new THREE.MeshBasicMaterial({ color: 0x2ecc71 }));
+                hpBar.position.y = 4.2;
+                group.hpFill = hpBar;
+                group.add(hpBar);
+            }
+            scene.add(group);
+            return group;
+        }
+
+        let lobbyModel = createBrawler('SHARPY', true);
+        camera.position.set(0, 4, 15);
+        camera.lookAt(0, 1.5, 0);
+
+        window.toggleSelect = (s) => document.getElementById('select-menu').classList.toggle('hidden', !s);
+        window.pick = (k) => { currentKey = k; scene.remove(lobbyModel); lobbyModel = createBrawler(k, true); toggleSelect(false); };
+
+        window.startGame = () => {
+            gameActive = true;
+            document.getElementById('lobby-ui').classList.add('hidden');
+            document.getElementById('hud').style.display = 'block';
+            scene.background = new THREE.Color(0x1a1a1a);
+            scene.remove(lobbyModel);
+
+            const floor = new THREE.Mesh(new THREE.PlaneGeometry(MAP_SIZE*2, MAP_SIZE*2), new THREE.MeshStandardMaterial({ color: 0x222222 }));
+            floor.rotation.x = -Math.PI/2;
+            scene.add(floor);
+            scene.add(new THREE.GridHelper(MAP_SIZE*2, 40, 0x00e5ff, 0x333333));
+
+            for(let i=0; i<35; i++) {
+                const b = new THREE.Mesh(new THREE.SphereGeometry(7, 8, 8), new THREE.MeshStandardMaterial({ color: 0x1e8449, transparent:true, opacity:0.8 }));
+                b.position.set(Math.random()*200-100, 0, Math.random()*200-100);
+                scene.add(b); bushes.push(b);
+            }
+
+            for(let i=0; i<15; i++) {
+                const box = new THREE.Mesh(new THREE.BoxGeometry(5, 5, 5), new THREE.MeshStandardMaterial({ color: 0x3498db }));
+                box.position.set(Math.random()*160-80, 2.5, Math.random()*160-80);
+                box.hp = 3500;
+                scene.add(box); boxes.push(box);
+            }
+
+            const pM = createBrawler(currentKey);
+            window.player = { mesh: pM, ...JSON.parse(JSON.stringify(CONFIG[currentKey])), isPlayer: true, dead: false, lastShot: 0, superCharge: 0, powerCubes: 0 };
+            entities.push(window.player);
+
+            for(let i=0; i<9; i++) {
+                const type = Object.keys(CONFIG)[Math.floor(Math.random()*3)];
+                const bot = { mesh: createBrawler(type), ...JSON.parse(JSON.stringify(CONFIG[type])), dead: false, lastShot: 0, 
+                             aiDir: new THREE.Vector3(Math.random()-0.5, 0, Math.random()-0.5).normalize(), 
+                             aiChange: Date.now() };
+                bot.mesh.position.set(Math.random()*180-90, 0, Math.random()*180-90);
+                entities.push(bot);
+            }
+        };
+
+        function fire(ent, targetPos = null) {
+            if(ent.dead || Date.now() - ent.lastShot < 500) return;
+            ent.lastShot = Date.now();
+
+            let dir;
+            if(ent.isPlayer) {
+                raycaster.setFromCamera(mouse, camera);
+                const clickPos = new THREE.Vector3();
+                raycaster.ray.intersectPlane(groundPlane, clickPos);
+                dir = new THREE.Vector3().subVectors(clickPos, ent.mesh.position).normalize();
+            } else {
+                // Add a slight inaccuracy to balanced bots
+                const offset = new THREE.Vector3((Math.random()-0.5)*5, 0, (Math.random()-0.5)*5);
+                dir = new THREE.Vector3().subVectors(targetPos.clone().add(offset), ent.mesh.position).normalize();
+            }
+            dir.y = 0;
+
+            const b = new THREE.Mesh(new THREE.SphereGeometry(0.6), new THREE.MeshStandardMaterial({ 
+                color: ent.isPlayer?0xffff00:0xff4444, emissive: ent.isPlayer?0xffff00:0xff4444, emissiveIntensity: 2 
+            }));
+            b.position.copy(ent.mesh.position).y = 2.0;
+            
+            let dmg = ent.dmg;
+            if(ent.isPlayer && ent.superCharge >= 100) { b.scale.set(3,3,3); b.material.color.set(0xff00ff); dmg *= 3; ent.superCharge = 0; }
+
+            bullets.push({ mesh: b, dir, owner: ent, dmg, start: b.position.clone(), range: ent.range });
+            scene.add(b);
+        }
+
+        window.onmousedown = () => { if(gameActive) fire(window.player); };
+        window.onmousemove = (e) => { mouse.x = (e.clientX/window.innerWidth)*2-1; mouse.y = -(e.clientY/window.innerHeight)*2+1; };
+        window.onkeydown = (e) => keys[e.code] = true;
+        window.onkeyup = (e) => keys[e.code] = false;
+
+        function loop() {
+            requestAnimationFrame(loop);
+            if(!gameActive) { lobbyModel.rotation.y += 0.015; renderer.render(scene, camera); return; }
+
+            const p = window.player;
+            if(p.dead) return;
+
+            // PLAYER MOVE
+            let mx = 0, mz = 0;
+            if(keys['KeyW']) mz -= 1; if(keys['KeyS']) mz += 1;
+            if(keys['KeyA']) mx -= 1; if(keys['KeyD']) mx += 1;
+            if(mx !== 0 || mz !== 0) {
+                const mag = Math.sqrt(mx*mx + mz*mz);
+                p.mesh.position.x = Math.max(-MAP_SIZE, Math.min(MAP_SIZE, p.mesh.position.x + (mx/mag)*p.speed));
+                p.mesh.position.z = Math.max(-MAP_SIZE, Math.min(MAP_SIZE, p.mesh.position.z + (mz/mag)*p.speed));
+            }
+            raycaster.setFromCamera(mouse, camera);
+            const aimPoint = new THREE.Vector3();
+            raycaster.ray.intersectPlane(groundPlane, aimPoint);
+            p.mesh.lookAt(aimPoint.x, p.mesh.position.y, aimPoint.z);
+
+            // BRAWLERS
+            entities.forEach(ent => {
+                if(ent.dead) return;
+                const ratio = ent.hp/ent.maxHp;
+                ent.mesh.hpFill.scale.x = ratio;
+                ent.mesh.hpFill.lookAt(camera.position);
+
+                let inB = false;
+                bushes.forEach(b => { if(ent.mesh.position.distanceTo(b.position) < 9) inB = true; });
+                if(ent.isPlayer) { ent.mesh.children[0].material.opacity = inB ? 0.4 : 1.0; } 
+                else { 
+                    ent.mesh.visible = !inB; 
+
+                    // SMART BOT AI
+                    if (Date.now() - ent.aiChange > 1500) {
+                        ent.aiDir = new THREE.Vector3(Math.random()-0.5, 0, Math.random()-0.5).normalize();
+                        ent.aiChange = Date.now();
+                    }
+
+                    let t = null; let d = 50;
+                    entities.forEach(o => { if(!o.dead && o !== ent && o.mesh.visible) { const dist = ent.mesh.position.distanceTo(o.mesh.position); if(dist<d){d=dist; t=o;} } });
+                    
+                    if(t) {
+                        ent.mesh.lookAt(t.mesh.position.x, ent.mesh.position.y, t.mesh.position.z);
+                        if(ratio < 0.3) { // Retreat
+                            const escapeDir = new THREE.Vector3().subVectors(ent.mesh.position, t.mesh.position).normalize();
+                            ent.mesh.position.addScaledVector(escapeDir, ent.speed);
+                        } else if(d > 20) { // Close in
+                            ent.mesh.position.addScaledVector(new THREE.Vector3().subVectors(t.mesh.position, ent.mesh.position).normalize(), ent.speed);
+                        } else { // Wiggle/Strafe
+                            ent.mesh.position.addScaledVector(ent.aiDir, ent.speed);
+                        }
+                        if(d < ent.range && Math.random() < 0.02) fire(ent, t.mesh.position);
+                    } else {
+                        // Wander toward boxes
+                        boxes.forEach(bx => { if(ent.mesh.position.distanceTo(bx.position) < 30) {
+                            ent.mesh.lookAt(bx.position); 
+                            ent.mesh.position.addScaledVector(new THREE.Vector3().subVectors(bx.position, ent.mesh.position).normalize(), ent.speed);
+                            if(ent.mesh.position.distanceTo(bx.position) < 15) fire(ent, bx.position);
+                        }});
+                    }
+                }
+            });
+
+            // BULLETS
+            for(let i=bullets.length-1; i>=0; i--) {
+                const b = bullets[i];
+                b.mesh.position.addScaledVector(b.dir, 2.0);
+                entities.forEach(ent => {
+                    if(!ent.dead && ent !== b.owner && b.mesh.position.distanceTo(ent.mesh.position) < 3) {
+                        ent.hp -= b.dmg;
+                        if(b.owner.isPlayer) b.owner.superCharge = Math.min(100, b.owner.superCharge + 20);
+                        if(ent.hp <= 0) { 
+                            ent.dead = true; scene.remove(ent.mesh); 
+                            const c = new THREE.Mesh(new THREE.BoxGeometry(1.5,1.5,1.5), new THREE.MeshStandardMaterial({color:0x00ff88}));
+                            c.position.set(ent.mesh.position.x, 1, ent.mesh.position.z); cubes.push(c); scene.add(c);
+                        }
+                        scene.remove(b.mesh); bullets.splice(i, 1);
+                    }
+                });
+                boxes.forEach((box, idx) => {
+                    if(b && b.mesh.position.distanceTo(box.position) < 4) {
+                        box.hp -= b.dmg;
+                        if(box.hp <= 0) {
+                            const c = new THREE.Mesh(new THREE.BoxGeometry(1.5,1.5,1.5), new THREE.MeshStandardMaterial({color:0x00ff88}));
+                            c.position.copy(box.position); cubes.push(c); scene.add(c);
+                            scene.remove(box); boxes.splice(idx, 1);
+                        }
+                        scene.remove(b.mesh); bullets.splice(i, 1);
+                    }
+                });
+                if(b && b.mesh.position.distanceTo(b.start) > b.range) { scene.remove(b.mesh); bullets.splice(i, 1); }
+            }
+
+            cubes.forEach((c, i) => {
+                if(p.mesh.position.distanceTo(c.position) < 4) {
+                    p.maxHp += 400; p.hp += 400; p.dmg += 100; p.powerCubes++;
+                    scene.remove(c); cubes.splice(i, 1);
+                }
+            });
+
+            document.getElementById('hp-fill').style.width = (p.hp/p.maxHp*100) + "%";
+            document.getElementById('super-fill').style.width = p.superCharge + "%";
+            document.getElementById('cube-count').innerText = p.powerCubes;
+            document.getElementById('alive-count').innerText = entities.filter(e => !e.dead).length;
+            camera.position.lerp(new THREE.Vector3(p.mesh.position.x, 65, p.mesh.position.z + 40), 0.1);
+            camera.lookAt(p.mesh.position);
+            renderer.render(scene, camera);
+            if(p.dead) { alert("RANK #" + entities.filter(e => !e.dead).length); location.reload(); }
+        }
+        loop();
+    </script>
+</body>
+</html>
